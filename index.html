@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#040705">
+  <title>Лес не отпустит</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="app">
+    <div id="game"></div>
+
+    <!-- Atmosphere overlays -->
+    <div id="vignette"></div>
+    <div id="grain"></div>
+    <div id="beam-glow"></div>
+    <div id="damage"></div>
+    <div id="lowlight"></div>
+
+    <!-- HUD -->
+    <div id="hud" class="hidden">
+      <div class="hud-top">
+        <div class="stat-panel">
+          <div class="stat">
+            <div class="stat-label"><span>Здоровье</span><span id="hp-value">100</span></div>
+            <div class="bar hp"><div id="hp-fill"></div></div>
+          </div>
+          <div class="stat">
+            <div class="stat-label"><span>Свет</span><span id="light-value">100</span></div>
+            <div class="bar light"><div id="light-fill"></div></div>
+          </div>
+        </div>
+
+        <div class="objective-panel">
+          <div class="objective-kicker" id="objective-kicker">ЛЕС НЕ ОТПУСТИТ</div>
+          <div class="objective-text" id="objective-text">Соберите угасшие души</div>
+          <div class="objective-meta">
+            <span id="souls-count">0 / 6</span>
+            <span class="sep">·</span>
+            <span class="compass"><span id="compass-arrow">↑</span><span id="compass-dist">— м</span></span>
+          </div>
+        </div>
+
+        <div class="right-panel">
+          <div class="timer-label">В ЛЕСУ</div>
+          <div class="timer" id="timer">00:00</div>
+          <div class="threat" id="threat">ТИХО</div>
+        </div>
+      </div>
+
+      <div id="hint" class="hint">
+        <span><b>Стрелки</b> — идти</span>
+        <span class="hint-sep">·</span>
+        <span><b>Numpad 0</b> — сконцентрировать свет</span>
+      </div>
+
+      <div id="proximity" class="proximity">ОН РЯДОМ</div>
+      <div class="beam-status" id="beam-status"><i></i>ЛУЧ</div>
+      <div class="edge-warning" id="edge-warning">ЛЕС НЕ ПУСКАЕТ ДАЛЬШЕ</div>
+    </div>
+
+    <!-- Main menu -->
+    <div id="menu" class="screen">
+      <div class="menu-inner">
+        <div class="menu-eyes" aria-hidden="true"><i></i><i></i></div>
+        <div class="menu-kicker">ХОРРОР-ПОБЕГ В ТРЁХ ИЗМЕРЕНИЯХ</div>
+        <h1>ЛЕС<br><span>НЕ ОТПУСТИТ</span></h1>
+        <p class="tagline">Ты украл его свет.<br>Теперь он идёт по следу.</p>
+
+        <div class="controls">
+          <div class="control">
+            <div class="keys arrows">
+              <span class="key">↑</span>
+              <span class="key">←</span><span class="key">↓</span><span class="key">→</span>
+            </div>
+            <div class="control-text">движение<br><small>персонаж смотрит по ходу</small></div>
+          </div>
+          <div class="control">
+            <div class="keys"><span class="key key-wide">NUM&nbsp;0</span></div>
+            <div class="control-text">удерживать<br><small>свет выжигает кота и гонит его прочь</small></div>
+          </div>
+        </div>
+
+        <button id="start-btn" class="btn">ВОЙТИ В ЛЕС</button>
+        <div class="menu-note">Собери 6 угасших душ и найди врата. И не дай ему подойти вплотную.<br><span>Лучший опыт — в наушниках. Numpad 0 или пробел.</span></div>
+      </div>
+    </div>
+
+    <!-- Death -->
+    <div id="gameover" class="screen hidden">
+      <div class="end-inner">
+        <div class="end-kicker">ОН НАШЁЛ ТЕБЯ</div>
+        <h2>ТИШИНА</h2>
+        <p class="end-text">Лес забрал твой свет. Теперь ты — ещё одна душа среди деревьев.</p>
+        <div class="end-stats">
+          <div><span>Душ собрано</span><b id="over-souls">0 / 6</b></div>
+          <div><span>Продержался</span><b id="over-time">00:00</b></div>
+        </div>
+        <button id="restart-btn" class="btn">ПОПРОБОВАТЬ СНОВА</button>
+        <div class="end-hint">R — быстрый перезапуск</div>
+      </div>
+    </div>
+
+    <!-- Win -->
+    <div id="win" class="screen hidden">
+      <div class="end-inner win-inner">
+        <div class="end-kicker">ВРАТА ЗАКРЫЛИСЬ ЗА ТОБОЙ</div>
+        <h2>ТЫ ВЫБРАЛСЯ</h2>
+        <p class="end-text">Но где-то за спиной, между деревьев, всё ещё горят два зелёных глаза.</p>
+        <div class="end-stats">
+          <div><span>Душ собрано</span><b id="win-souls">6 / 6</b></div>
+          <div><span>Время побега</span><b id="win-time">00:00</b></div>
+        </div>
+        <button id="again-btn" class="btn">ЕЩЁ РАЗ</button>
+        <div class="end-hint">R — быстрый перезапуск</div>
+      </div>
+    </div>
+
+    <!-- Pause -->
+    <div id="pause" class="screen hidden">
+      <div class="end-inner">
+        <div class="end-kicker">ЛЕС ЗАМЕР</div>
+        <h2>ПАУЗА</h2>
+        <p class="end-text">Но он всё равно слышит, как ты дышишь.</p>
+        <button id="resume-btn" class="btn">ПРОДОЛЖИТЬ</button>
+        <div class="end-hint">Esc / P — продолжить</div>
+      </div>
+    </div>
+  </div>
+
+  <script src="vendor/three.min.js"></script>
+  <script src="game.js"></script>
+</body>
+</html>
