@@ -4,6 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <meta name="theme-color" content="#040705">
+  <!-- Базовый URL бэкенда с /api (например https://forest-api.tatnet.app). Пусто — облако выключено. -->
+  <meta name="forest-api-base" content="">
   <meta name="description" content="Лес не отпустит — хоррор-побег от гигантского кота. Telegram Mini App на Three.js.">
   <title>Лес не отпустит</title>
   <script src="https://telegram.org/js/telegram-web-app.js" async></script>
@@ -178,6 +180,9 @@
 
         <div class="profile-section-title"><span>ДОСТИЖЕНИЯ</span><span id="profile-ach-count">0 / 12</span></div>
         <div class="ach-list" id="ach-list"></div>
+
+        <div class="profile-section-title"><span>ОБЩИЙ РЕЙТИНГ</span><span id="leaderboard-status">—</span></div>
+        <div class="leaderboard-list" id="leaderboard-list"></div>
 
         <div class="profile-footer">
           <span class="profile-saved" id="profile-saved">Прогресс сохраняется автоматически</span>

@@ -80,6 +80,9 @@ const ui = {
   profileStats: $('profile-stats'),
   profileAchCount: $('profile-ach-count'),
   achList: $('ach-list'),
+  profileSaved: $('profile-saved'),
+  leaderboardList: $('leaderboard-list'),
+  leaderboardStatus: $('leaderboard-status'),
   profileClose: $('profile-close'),
   resetProgress: $('reset-progress'),
   overRewards: $('over-rewards'),
@@ -167,6 +170,22 @@ const LEVEL_TITLES = [
 ];
 const STORAGE_PREFIX = 'forest_escape_profile_v1_';
 const CLOUD_KEY = 'forest_profile_v1';
+const SYNC_STORAGE_PREFIX = 'forest_escape_sync_v1_';
+
+function resolveApiBase() {
+  try {
+    const qp = new URLSearchParams(location.search);
+    const meta = document.querySelector('meta[name="forest-api-base"]');
+    const raw = (qp.get('api') || window.FOREST_API_BASE || (meta && meta.content) || '').trim();
+    if (!raw) return '';
+    const url = new URL(raw, location.href);
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return '';
+    return url.href.replace(/\/+$/, '');
+  } catch (e) {
+    return '';
+  }
+}
+const API_BASE = resolveApiBase();
 
 function levelInfo(xp) {
   let level = 1;
@@ -254,9 +273,27 @@ const profile = {
   tg: null,
   hasStoredLocal: false,
   cloudTimer: null,
+  initData: '',
+  apiBase: API_BASE,
+  syncMeta: { lastSyncedLocalUpdatedAt: null, serverUpdatedAt: null },
+  serverTimer: null,
+  serverSyncInFlight: null,
+  serverSyncAgain: false,
+  serverStatus: 'local',
+  serverId: null,
+  serverRank: null,
+  serverTotal: null,
+  leaderboardPlayers: [],
+  leaderboardTotal: null,
+  leaderboardState: 'idle',
+  leaderboardRequestId: 0,
 
   storageKey() {
     return STORAGE_PREFIX + this.id;
+  },
+
+  syncStorageKey() {
+    return SYNC_STORAGE_PREFIX + this.id;
   },
 
   displayName() {
@@ -281,8 +318,47 @@ const profile = {
     return this.user && this.user.photo_url ? this.user.photo_url : '';
   },
 
+  loadSyncMeta() {
+    try {
+      const raw = localStorage.getItem(this.syncStorageKey());
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          const synced = Number(parsed.lastSyncedLocalUpdatedAt);
+          return {
+            lastSyncedLocalUpdatedAt: Number.isFinite(synced) && synced > 0 ? synced : null,
+            serverUpdatedAt: typeof parsed.serverUpdatedAt === 'string' ? parsed.serverUpdatedAt : null,
+          };
+        }
+      }
+    } catch (e) {}
+    return { lastSyncedLocalUpdatedAt: null, serverUpdatedAt: null };
+  },
+
+  saveSyncMeta() {
+    try {
+      localStorage.setItem(this.syncStorageKey(), JSON.stringify(this.syncMeta));
+    } catch (e) {}
+  },
+
+  saveLocalOnly() {
+    this.hasStoredLocal = true;
+    try {
+      localStorage.setItem(this.storageKey(), JSON.stringify(this.data));
+    } catch (e) {}
+  },
+
   loadLocal() {
     this.hasStoredLocal = false;
+    this.syncMeta = this.loadSyncMeta();
+    this.serverId = null;
+    this.serverRank = null;
+    this.serverTotal = null;
+    this.serverStatus = 'local';
+    this.leaderboardPlayers = [];
+    this.leaderboardTotal = null;
+    this.leaderboardState = 'idle';
+    this.leaderboardRequestId++;
     try {
       const raw = localStorage.getItem(this.storageKey());
       if (raw) {
@@ -297,11 +373,9 @@ const profile = {
 
   persist() {
     this.data.updatedAt = Date.now();
-    this.hasStoredLocal = true;
-    try {
-      localStorage.setItem(this.storageKey(), JSON.stringify(this.data));
-    } catch (e) {}
+    this.saveLocalOnly();
     this.queueCloudSave();
+    this.queueServerSave();
   },
 
   queueCloudSave() {
@@ -334,10 +408,11 @@ const profile = {
       }
       if (remote && (!this.hasStoredLocal || remote.updatedAt > this.data.updatedAt)) {
         this.data = remote;
-        this.hasStoredLocal = true;
-        try {
-          localStorage.setItem(this.storageKey(), JSON.stringify(this.data));
-        } catch (e) {}
+        this.saveLocalOnly();
+        // Данные из Telegram CloudStorage стали локальными — отправим их в Supabase.
+        this.syncMeta = { lastSyncedLocalUpdatedAt: null, serverUpdatedAt: null };
+        this.saveSyncMeta();
+        this.syncServer();
       } else {
         this.queueCloudSave();
       }
@@ -346,6 +421,323 @@ const profile = {
     try {
       cloud.getItem(CLOUD_KEY, (err, value) => finish(err ? null : value));
     } catch (e) {}
+  },
+
+  canServerSync() {
+    return Boolean(this.apiBase && this.initData && this.user && this.user.id);
+  },
+
+  serverProfilePayload() {
+    return {
+      xp: this.data.xp,
+      stats: { ...this.data.stats },
+      achievements: { ...this.data.achievements },
+    };
+  },
+
+  async apiRequest(path, options = {}) {
+    const { method = 'GET', body, initData = this.initData } = options;
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 12000) : null;
+    try {
+      const headers = { Accept: 'application/json' };
+      if (initData) headers['X-Telegram-Init-Data'] = initData;
+      const request = { method, headers };
+      if (body !== undefined) {
+        headers['Content-Type'] = 'application/json';
+        request.body = JSON.stringify(body);
+      }
+      if (controller) request.signal = controller.signal;
+      const res = await fetch(this.apiBase + path, request);
+      let data = null;
+      try {
+        data = await res.json();
+      } catch (e) {}
+      if (!res.ok) {
+        const err = new Error((data && data.error) || ('HTTP ' + res.status));
+        err.status = res.status;
+        throw err;
+      }
+      return data || {};
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  },
+
+  queueServerSave() {
+    if (!this.canServerSync()) return;
+    clearTimeout(this.serverTimer);
+    this.serverTimer = setTimeout(() => {
+      this.serverTimer = null;
+      this.syncServer();
+    }, 1200);
+  },
+
+  syncServer() {
+    if (!this.canServerSync()) return Promise.resolve(false);
+    if (this.serverSyncInFlight) {
+      this.serverSyncAgain = true;
+      return this.serverSyncInFlight;
+    }
+    this.setServerStatus('syncing');
+    const run = (async () => {
+      try {
+        return await this.syncServerOnce();
+      } catch (e) {
+        this.setServerStatus('offline');
+        return false;
+      }
+    })();
+    this.serverSyncInFlight = run;
+    run.finally(() => {
+      if (this.serverSyncInFlight === run) this.serverSyncInFlight = null;
+      if (this.serverSyncAgain) {
+        this.serverSyncAgain = false;
+        if (this.canServerSync()) this.syncServer();
+      }
+    });
+    return run;
+  },
+
+  async syncServerOnce() {
+    let remote = null;
+    try {
+      remote = await this.apiRequest('/api/profile');
+    } catch (e) {
+      if (e && (e.status === 401 || e.status === 403)) {
+        this.setServerStatus('offline');
+        return false;
+      }
+      throw e;
+    }
+
+    // Проверяем после GET: за время запроса игрок мог получить опыт
+    // или данные могли обновиться из Telegram CloudStorage.
+    const meta = this.syncMeta || {};
+    const localChanged = this.hasStoredLocal &&
+      meta.lastSyncedLocalUpdatedAt !== this.data.updatedAt;
+
+    if (!localChanged && remote && remote.row) {
+      this.adoptServerProfile(remote.row, remote.place, remote.total);
+      return true;
+    }
+
+    const sentUpdatedAt = this.data.updatedAt;
+    const payload = this.serverProfilePayload();
+    const saved = await this.apiRequest('/api/profile', {
+      method: 'POST',
+      body: { profile: payload },
+    });
+    if (!saved || !saved.row) throw new Error('Сервер не вернул профиль');
+
+    if (this.data.updatedAt === sentUpdatedAt) {
+      this.syncMeta = {
+        lastSyncedLocalUpdatedAt: sentUpdatedAt,
+        serverUpdatedAt: saved.row.updated_at || null,
+      };
+      this.saveSyncMeta();
+    } else {
+      // Пока шёл POST, локальные данные изменились — отправим их ещё раз.
+      this.syncMeta = { lastSyncedLocalUpdatedAt: null, serverUpdatedAt: saved.row.updated_at || null };
+      this.saveSyncMeta();
+      this.serverSyncAgain = true;
+    }
+    this.serverId = saved.row.id != null ? saved.row.id : this.serverId;
+    this.serverRank = saved.place != null ? saved.place : null;
+    this.serverTotal = saved.total != null ? saved.total : null;
+    this.setServerStatus('online');
+    if (profileOpen) this.loadLeaderboard();
+    return true;
+  },
+
+  profileFromServerRow(row) {
+    const updatedMs = row ? Date.parse(row.updated_at) : NaN;
+    const raw = {
+      updatedAt: Number.isFinite(updatedMs) ? updatedMs : Date.now(),
+      xp: row ? row.score : 0,
+      stats: {
+        games: row && row.games,
+        wins: row && row.wins,
+        deaths: row && row.deaths,
+        totalSouls: row && row.total_souls,
+        totalRepels: row && row.total_repels,
+        bestTime: row ? row.best_time : null,
+        totalTime: row && row.total_time,
+        maxSurvival: row && row.max_survival,
+        maxSouls: row && row.max_souls,
+        noHitWins: row && row.no_hit_wins,
+        closeWins: row && row.close_wins,
+      },
+      achievements: {},
+    };
+    if (row && row.achievements && typeof row.achievements === 'object') {
+      for (const def of ACHIEVEMENTS) {
+        const entry = row.achievements[def.id];
+        if (!entry) continue;
+        const at = Number(entry && entry.at);
+        raw.achievements[def.id] = {
+          at: Number.isFinite(at) && at > 0 ? at : raw.updatedAt,
+        };
+      }
+    }
+    return normalizeProfileData(raw);
+  },
+
+  adoptServerProfile(row, place, total) {
+    this.data = this.profileFromServerRow(row);
+    this.saveLocalOnly();
+    const updatedMs = Date.parse(row.updated_at);
+    this.syncMeta = {
+      lastSyncedLocalUpdatedAt: this.data.updatedAt,
+      serverUpdatedAt: Number.isFinite(updatedMs) ? row.updated_at : null,
+    };
+    this.saveSyncMeta();
+    this.serverId = row.id != null ? row.id : null;
+    this.serverRank = place != null ? place : null;
+    this.serverTotal = total != null ? total : null;
+    this.setServerStatus('online');
+    this.queueCloudSave();
+    refreshProfileUI();
+    if (profileOpen) this.loadLeaderboard();
+  },
+
+  setServerStatus(status) {
+    this.serverStatus = status;
+    this.updateSavedLabel();
+  },
+
+  updateSavedLabel() {
+    if (!ui.profileSaved) return;
+    if (!this.apiBase) {
+      ui.profileSaved.textContent = 'Прогресс сохраняется автоматически';
+      return;
+    }
+    if (!this.user || !this.initData) {
+      ui.profileSaved.textContent = 'Локальное сохранение';
+      return;
+    }
+    if (this.serverStatus === 'syncing') {
+      ui.profileSaved.textContent = 'Синхронизация с облаком…';
+    } else if (this.serverStatus === 'online') {
+      const rank = this.serverRank != null ? ` · #${this.serverRank} в рейтинге` : '';
+      ui.profileSaved.textContent = `Сохранено в облаке${rank}`;
+    } else if (this.serverStatus === 'offline') {
+      ui.profileSaved.textContent = 'Облако недоступно · сохранено локально';
+    } else {
+      ui.profileSaved.textContent = 'Прогресс сохраняется автоматически';
+    }
+  },
+
+  async loadLeaderboard() {
+    const listEl = ui.leaderboardList;
+    const statusEl = ui.leaderboardStatus;
+    if (!listEl) return;
+    if (!this.apiBase) {
+      this.leaderboardState = 'disabled';
+      this.leaderboardPlayers = [];
+      if (statusEl) statusEl.textContent = 'не подключён';
+      this.renderLeaderboard('Общий рейтинг появится после подключения облачного API.');
+      return;
+    }
+    if (!this.initData || !this.user) {
+      this.leaderboardState = 'local';
+      this.leaderboardPlayers = [];
+      if (statusEl) statusEl.textContent = 'только в Telegram';
+      this.renderLeaderboard('Открой игру через Telegram, чтобы попасть в общий рейтинг.');
+      return;
+    }
+    const requestId = ++this.leaderboardRequestId;
+    this.leaderboardState = 'loading';
+    if (statusEl) statusEl.textContent = 'загрузка…';
+    this.renderLeaderboard('Загружаем рейтинг…');
+    try {
+      const res = await this.apiRequest('/api/leaderboard?limit=20');
+      if (requestId !== this.leaderboardRequestId) return;
+      this.leaderboardPlayers = Array.isArray(res.players) ? res.players : [];
+      this.leaderboardTotal = Number(res.total);
+      if (!Number.isFinite(this.leaderboardTotal)) this.leaderboardTotal = this.leaderboardPlayers.length;
+      this.leaderboardState = 'ready';
+      if (statusEl) {
+        statusEl.textContent = this.leaderboardTotal > 0
+          ? `ТОП-20 · ${this.leaderboardTotal}`
+          : 'пока пусто';
+      }
+      this.renderLeaderboard();
+    } catch (e) {
+      if (requestId !== this.leaderboardRequestId) return;
+      this.leaderboardState = 'error';
+      this.leaderboardPlayers = [];
+      if (statusEl) statusEl.textContent = 'нет связи';
+      this.renderLeaderboard('Не удалось загрузить общий рейтинг. Попробуй открыть профиль ещё раз.');
+    }
+  },
+
+  renderLeaderboard(message) {
+    const listEl = ui.leaderboardList;
+    if (!listEl) return;
+    listEl.textContent = '';
+    if (typeof message === 'string') {
+      const note = document.createElement('div');
+      note.className = 'lb-note';
+      note.textContent = message;
+      listEl.appendChild(note);
+      return;
+    }
+    if (!this.leaderboardPlayers.length) {
+      const note = document.createElement('div');
+      note.className = 'lb-note';
+      note.textContent = 'Пока никто не попал в рейтинг. Сыграй забег — и ты будешь первым.';
+      listEl.appendChild(note);
+      return;
+    }
+    for (const player of this.leaderboardPlayers) {
+      const row = document.createElement('div');
+      row.className = 'lb-row';
+      if (this.serverId != null && player.id === this.serverId) row.classList.add('me');
+
+      const place = document.createElement('span');
+      place.className = 'lb-place';
+      place.textContent = player.place != null ? String(player.place) : '—';
+
+      const avatar = document.createElement('span');
+      avatar.className = 'avatar lb-avatar';
+      const img = document.createElement('img');
+      img.alt = '';
+      img.loading = 'lazy';
+      img.referrerPolicy = 'no-referrer';
+      const letter = document.createElement('span');
+      avatar.append(img, letter);
+      const displayName = player.name || (player.username ? '@' + player.username : 'Странник');
+      setAvatar(avatar, player.avatar_url || '', displayName);
+
+      const main = document.createElement('div');
+      main.className = 'lb-main';
+      const nameEl = document.createElement('b');
+      nameEl.className = 'lb-name';
+      nameEl.textContent = displayName;
+      const metaEl = document.createElement('small');
+      metaEl.className = 'lb-meta';
+      const info = levelInfo(player.score || 0);
+      const parts = [];
+      if (player.username) parts.push('@' + player.username);
+      parts.push('ур. ' + info.level);
+      parts.push('побед: ' + (Number(player.wins) || 0));
+      const achCount = Number(player.achievements_count) || 0;
+      if (achCount > 0) parts.push('достижений: ' + achCount);
+      metaEl.textContent = parts.join(' · ');
+      main.append(nameEl, metaEl);
+
+      const score = document.createElement('span');
+      score.className = 'lb-score';
+      const scoreValue = document.createElement('b');
+      scoreValue.textContent = String(Number(player.score) || 0);
+      const scoreUnit = document.createElement('small');
+      scoreUnit.textContent = 'XP';
+      score.append(scoreValue, scoreUnit);
+
+      row.append(place, avatar, main, score);
+      listEl.appendChild(row);
+    }
   },
 
   attachTelegram(tg) {
@@ -371,6 +763,8 @@ const profile = {
     } catch (e) {}
 
     const user = tg.initDataUnsafe && tg.initDataUnsafe.user ? tg.initDataUnsafe.user : null;
+    const tgInitData = typeof tg.initData === 'string' ? tg.initData : '';
+    if (tgInitData) this.initData = tgInitData;
     this.user = user;
     this.sourceLabel = user ? 'TELEGRAM-ПРОФИЛЬ' : 'TELEGRAM MINI APP';
     const nextId = user && user.id ? 'tg_' + user.id : 'guest';
@@ -380,6 +774,7 @@ const profile = {
     }
     refreshProfileUI();
     this.syncCloud();
+    this.syncServer();
   },
 
   // If the Telegram SDK script could not be loaded (e.g. blocked CDN), the launch
@@ -396,11 +791,13 @@ const profile = {
       const user = JSON.parse(userJson);
       if (!user || !user.id) return false;
       this.isTelegram = true;
+      this.initData = raw;
       this.user = user;
       this.sourceLabel = 'TELEGRAM-ПРОФИЛЬ';
       this.id = 'tg_' + user.id;
       this.loadLocal();
       refreshProfileUI();
+      this.syncServer();
       return true;
     } catch (e) {
       return false;
@@ -739,6 +1136,7 @@ function refreshProfileUI() {
       ui.achList.appendChild(row);
     }
   }
+  profile.updateSavedLabel();
 }
 
 function renderRunRewards(el) {
@@ -805,6 +1203,8 @@ function openProfile() {
   try {
     if (profile.tg && profile.tg.BackButton) profile.tg.BackButton.show();
   } catch (e) {}
+  if (profile.canServerSync()) profile.syncServer();
+  profile.loadLeaderboard();
 }
 
 function closeProfile() {
@@ -3457,6 +3857,10 @@ refreshProfileUI();
 profile.initTelegram();
 updateHUD();
 ui.hud.classList.add('hidden');
+window.addEventListener('online', () => {
+  if (profile.canServerSync()) profile.syncServer();
+  if (profileOpen) profile.loadLeaderboard();
+});
 animate();
 
 /* dev preview: ?play=1&near=1&beam=1 | ?touch=1 | ?profile=1 */
@@ -3501,4 +3905,5 @@ window.__forestGame = {
   profile, run, ACHIEVEMENTS, levelInfo, openProfile, closeProfile,
   getState: () => state,
   getGameTime: () => gameTime,
+  getApiBase: () => API_BASE,
 };
