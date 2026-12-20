@@ -2,9 +2,11 @@
 <html lang="ru">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <meta name="theme-color" content="#040705">
+  <meta name="description" content="Лес не отпустит — хоррор-побег от гигантского кота. Telegram Mini App на Three.js.">
   <title>Лес не отпустит</title>
+  <script src="https://telegram.org/js/telegram-web-app.js" async></script>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -58,11 +60,23 @@
       <div id="proximity" class="proximity">ОН РЯДОМ</div>
       <div class="beam-status" id="beam-status"><i></i>ЛУЧ</div>
       <div class="edge-warning" id="edge-warning">ЛЕС НЕ ПУСКАЕТ ДАЛЬШЕ</div>
+
+      <div class="touch-controls" id="touch-controls">
+        <div class="joystick" id="joystick"><div class="joystick-knob" id="joystick-knob"></div></div>
+        <button class="touch-beam" id="touch-beam" type="button" aria-label="Удерживать луч света"><span>ЛУЧ</span><small>держать</small></button>
+      </div>
     </div>
 
     <!-- Main menu -->
     <div id="menu" class="screen">
       <div class="menu-inner">
+        <button class="menu-profile-chip" id="menu-profile-btn" type="button" aria-label="Открыть профиль и достижения">
+          <span class="avatar" id="menu-avatar"><img alt=""><span>С</span></span>
+          <span class="profile-chip-text">
+            <span class="profile-chip-name" id="menu-name">Странник</span>
+            <span class="profile-chip-meta"><span id="menu-title">Заблудший</span><span class="sep">·</span>ур. <span id="menu-level">1</span></span>
+          </span>
+        </button>
         <div class="menu-eyes" aria-hidden="true"><i></i><i></i></div>
         <div class="menu-kicker">ХОРРОР-ПОБЕГ В ТРЁХ ИЗМЕРЕНИЯХ</div>
         <h1>ЛЕС<br><span>НЕ ОТПУСТИТ</span></h1>
@@ -81,9 +95,13 @@
             <div class="control-text">удерживать<br><small>свет выжигает кота и гонит его прочь</small></div>
           </div>
         </div>
+        <div class="touch-intro">Слева — джойстик, справа — кнопка «Луч».<br>Тяни, чтобы идти; держи луч, чтобы прогнать кота.</div>
 
-        <button id="start-btn" class="btn">ВОЙТИ В ЛЕС</button>
-        <div class="menu-note">Собери 6 угасших душ и найди врата. И не дай ему подойти вплотную.<br><span>Лучший опыт — в наушниках. Numpad 0 или пробел.</span></div>
+        <div class="menu-actions">
+          <button id="start-btn" class="btn" type="button">ВОЙТИ В ЛЕС</button>
+          <button id="menu-profile-open" class="btn btn-ghost" type="button">ПРОФИЛЬ И ДОСТИЖЕНИЯ <span id="menu-ach-count">0 / 12</span></button>
+        </div>
+        <div class="menu-note">Собери 6 угасших душ и найди врата. И не дай ему подойти вплотную.<br><span class="desktop-note">Лучший опыт — в наушниках. Numpad 0 или пробел.</span><span class="touch-note">Лучший опыт — в наушниках. Джойстик слева, луч справа.</span></div>
       </div>
     </div>
 
@@ -97,7 +115,11 @@
           <div><span>Душ собрано</span><b id="over-souls">0 / 6</b></div>
           <div><span>Продержался</span><b id="over-time">00:00</b></div>
         </div>
-        <button id="restart-btn" class="btn">ПОПРОБОВАТЬ СНОВА</button>
+        <div class="run-rewards" id="over-rewards"></div>
+        <div class="end-actions">
+          <button id="restart-btn" class="btn" type="button">ПОПРОБОВАТЬ СНОВА</button>
+          <button id="over-profile-btn" class="btn btn-ghost" type="button">ПРОФИЛЬ И ДОСТИЖЕНИЯ</button>
+        </div>
         <div class="end-hint">R — быстрый перезапуск</div>
       </div>
     </div>
@@ -112,7 +134,11 @@
           <div><span>Душ собрано</span><b id="win-souls">6 / 6</b></div>
           <div><span>Время побега</span><b id="win-time">00:00</b></div>
         </div>
-        <button id="again-btn" class="btn">ЕЩЁ РАЗ</button>
+        <div class="run-rewards" id="win-rewards"></div>
+        <div class="end-actions">
+          <button id="again-btn" class="btn" type="button">ЕЩЁ РАЗ</button>
+          <button id="win-profile-btn" class="btn btn-ghost" type="button">ПРОФИЛЬ И ДОСТИЖЕНИЯ</button>
+        </div>
         <div class="end-hint">R — быстрый перезапуск</div>
       </div>
     </div>
@@ -123,10 +149,44 @@
         <div class="end-kicker">ЛЕС ЗАМЕР</div>
         <h2>ПАУЗА</h2>
         <p class="end-text">Но он всё равно слышит, как ты дышишь.</p>
-        <button id="resume-btn" class="btn">ПРОДОЛЖИТЬ</button>
+        <div class="end-actions">
+          <button id="resume-btn" class="btn" type="button">ПРОДОЛЖИТЬ</button>
+          <button id="pause-profile-btn" class="btn btn-ghost" type="button">ПРОФИЛЬ И ДОСТИЖЕНИЯ</button>
+        </div>
         <div class="end-hint">Esc / P — продолжить</div>
       </div>
     </div>
+
+    <!-- Player profile & achievements -->
+    <div id="profile" class="screen profile-screen hidden" role="dialog" aria-modal="true" aria-labelledby="profile-name">
+      <div class="profile-card">
+        <div class="profile-head">
+          <div class="avatar avatar-lg" id="profile-avatar"><img alt=""><span>С</span></div>
+          <div class="profile-identity">
+            <div class="profile-kicker" id="profile-source">ЛОКАЛЬНЫЙ ПРОФИЛЬ</div>
+            <div class="profile-name" id="profile-name">Странник</div>
+            <div class="profile-username" id="profile-username">локальный профиль</div>
+            <div class="profile-title"><span id="profile-title">Заблудший</span><span class="sep">·</span>уровень <b id="profile-level">1</b></div>
+          </div>
+          <button class="profile-close" id="profile-close" type="button" aria-label="Закрыть профиль">✕</button>
+        </div>
+
+        <div class="xp-row"><span>Опыт</span><span id="profile-xp-text">0 / 100 XP</span></div>
+        <div class="bar xp"><div id="profile-xp-fill"></div></div>
+
+        <div class="profile-stats" id="profile-stats"></div>
+
+        <div class="profile-section-title"><span>ДОСТИЖЕНИЯ</span><span id="profile-ach-count">0 / 12</span></div>
+        <div class="ach-list" id="ach-list"></div>
+
+        <div class="profile-footer">
+          <span class="profile-saved" id="profile-saved">Прогресс сохраняется автоматически</span>
+          <button class="reset-btn" id="reset-progress" type="button">Сбросить прогресс</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="toasts" aria-live="polite"></div>
   </div>
 
   <script src="vendor/three.min.js"></script>

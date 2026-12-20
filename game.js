@@ -63,7 +63,891 @@ const ui = {
   overTime: $('over-time'),
   winSouls: $('win-souls'),
   winTime: $('win-time'),
+  menuName: $('menu-name'),
+  menuTitle: $('menu-title'),
+  menuLevel: $('menu-level'),
+  menuAvatar: $('menu-avatar'),
+  menuAchCount: $('menu-ach-count'),
+  profile: $('profile'),
+  profileAvatar: $('profile-avatar'),
+  profileSource: $('profile-source'),
+  profileName: $('profile-name'),
+  profileUsername: $('profile-username'),
+  profileTitle: $('profile-title'),
+  profileLevel: $('profile-level'),
+  profileXpText: $('profile-xp-text'),
+  profileXpFill: $('profile-xp-fill'),
+  profileStats: $('profile-stats'),
+  profileAchCount: $('profile-ach-count'),
+  achList: $('ach-list'),
+  profileClose: $('profile-close'),
+  resetProgress: $('reset-progress'),
+  overRewards: $('over-rewards'),
+  winRewards: $('win-rewards'),
+  joystick: $('joystick'),
+  joystickKnob: $('joystick-knob'),
+  touchBeam: $('touch-beam'),
+  toasts: $('toasts'),
 };
+
+/* =========================================================================
+   ACHIEVEMENTS / PLAYER PROFILE / TELEGRAM MINI APP
+   ========================================================================= */
+const ACHIEVEMENTS = [
+  {
+    id: 'first_soul', icon: '✦', tier: 'bronze', xp: 20,
+    title: 'Первый огонёк', desc: 'Собрать первую угасшую душу',
+    progress: (s) => [s.totalSouls, 1],
+  },
+  {
+    id: 'first_repel', icon: '➤', tier: 'bronze', xp: 20,
+    title: 'Не подходи!', desc: 'Обратить кота в бегство лучом света',
+    progress: (s) => [s.totalRepels, 1],
+  },
+  {
+    id: 'first_escape', icon: '◇', tier: 'silver', xp: 40,
+    title: 'За вратами', desc: 'Выбраться из леса впервые',
+    progress: (s) => [s.wins, 1],
+  },
+  {
+    id: 'stubborn', icon: '↻', tier: 'bronze', xp: 25,
+    title: 'Снова в лес', desc: 'Вернуться в лес после трёх смертей',
+    progress: (s) => [s.deaths, 3],
+  },
+  {
+    id: 'all_souls', icon: '✹', tier: 'silver', xp: 40,
+    title: 'Полная колода', desc: 'Собрать все 6 душ за один забег',
+    progress: (s) => [s.maxSouls, 6],
+  },
+  {
+    id: 'repel_10', icon: '☄', tier: 'silver', xp: 40,
+    title: 'Укротитель', desc: 'Прогнать кота лучом 10 раз',
+    progress: (s) => [s.totalRepels, 10],
+  },
+  {
+    id: 'close_call', icon: '☠', tier: 'silver', xp: 40,
+    title: 'На волоске', desc: 'Победить со здоровьем не выше 15',
+    progress: (s) => [s.closeWins, 1],
+  },
+  {
+    id: 'souls_25', icon: '❖', tier: 'silver', xp: 40,
+    title: 'Коллекционер', desc: 'Собрать 25 душ за всё время',
+    progress: (s) => [s.totalSouls, 25],
+  },
+  {
+    id: 'escape_3', icon: '♜', tier: 'gold', xp: 60,
+    title: 'Ветеран леса', desc: 'Победить в лесу 3 раза',
+    progress: (s) => [s.wins, 3],
+  },
+  {
+    id: 'no_hit', icon: '♥', tier: 'gold', xp: 60,
+    title: 'Ни царапины', desc: 'Пройти игру, не получив урона',
+    progress: (s) => [s.noHitWins, 1],
+  },
+  {
+    id: 'speed', icon: '⚡', tier: 'gold', xp: 60,
+    title: 'Быстрые ноги', desc: 'Выбраться из леса быстрее чем за 02:30',
+    progress: (s) => [s.bestTime != null && s.bestTime < 150 ? 1 : 0, 1],
+  },
+  {
+    id: 'long_night', icon: '☽', tier: 'gold', xp: 60,
+    title: 'Долгая ночь', desc: 'Продержаться в лесу 5 минут за один забег',
+    progress: (s) => [s.maxSurvival, 300],
+  },
+];
+const ACHIEVEMENT_BY_ID = Object.fromEntries(ACHIEVEMENTS.map((a) => [a.id, a]));
+
+const LEVEL_TITLES = [
+  'Заблудший',
+  'Идущий во тьме',
+  'Светоносец',
+  'Охотник на тень',
+  'Гроза котов',
+  'Хозяин леса',
+];
+const STORAGE_PREFIX = 'forest_escape_profile_v1_';
+const CLOUD_KEY = 'forest_profile_v1';
+
+function levelInfo(xp) {
+  let level = 1;
+  let need = 100;
+  let rem = Math.max(0, Math.floor(xp || 0));
+  while (rem >= need && level < 60) {
+    rem -= need;
+    level++;
+    need = Math.round(need * 1.32);
+  }
+  return {
+    level,
+    rem,
+    need,
+    title: LEVEL_TITLES[Math.min(LEVEL_TITLES.length - 1, level - 1)],
+    pct: Math.max(0, Math.min(100, (rem / need) * 100)),
+  };
+}
+
+function defaultProfileData() {
+  return {
+    v: 1,
+    updatedAt: Date.now(),
+    xp: 0,
+    stats: {
+      games: 0,
+      wins: 0,
+      deaths: 0,
+      totalSouls: 0,
+      totalRepels: 0,
+      bestTime: null,
+      totalTime: 0,
+      maxSurvival: 0,
+      maxSouls: 0,
+      noHitWins: 0,
+      closeWins: 0,
+    },
+    achievements: {},
+  };
+}
+
+function normalizeProfileData(raw) {
+  const out = defaultProfileData();
+  if (!raw || typeof raw !== 'object') return out;
+  out.updatedAt = Number(raw.updatedAt) || Date.now();
+  out.xp = Math.max(0, Number(raw.xp) || 0);
+  if (raw.stats && typeof raw.stats === 'object') {
+    for (const key of Object.keys(out.stats)) {
+      const value = Number(raw.stats[key]);
+      if (key === 'bestTime') out.stats[key] = Number.isFinite(value) && value > 0 ? value : null;
+      else out.stats[key] = Number.isFinite(value) && value > 0 ? value : 0;
+    }
+  }
+  if (raw.achievements && typeof raw.achievements === 'object') {
+    for (const def of ACHIEVEMENTS) {
+      const entry = raw.achievements[def.id];
+      if (entry) {
+        out.achievements[def.id] = { at: Number(entry.at) || out.updatedAt };
+      }
+    }
+  }
+  return out;
+}
+
+// Stats of the current run (not persisted directly; folded into the profile at the end).
+const run = {
+  active: false,
+  xpEarned: 0,
+  souls: 0,
+  repels: 0,
+  damageTaken: 0,
+  unlocked: [],
+};
+
+let profileOpen = false;
+let profileResetArmed = false;
+let profileResetTimer = 0;
+
+const profile = {
+  id: 'guest',
+  isTelegram: false,
+  user: null,
+  sourceLabel: 'ЛОКАЛЬНЫЙ ПРОФИЛЬ',
+  data: defaultProfileData(),
+  tg: null,
+  hasStoredLocal: false,
+  cloudTimer: null,
+
+  storageKey() {
+    return STORAGE_PREFIX + this.id;
+  },
+
+  displayName() {
+    if (this.user) {
+      const full = [this.user.first_name, this.user.last_name].filter(Boolean).join(' ').trim();
+      if (full) return full;
+      if (this.user.username) return '@' + this.user.username;
+    }
+    return 'Странник';
+  },
+
+  usernameLine() {
+    if (this.user) {
+      if (this.user.username) return '@' + this.user.username;
+      if (this.user.id) return 'Telegram ID ' + this.user.id;
+      return 'Telegram';
+    }
+    return 'локальный профиль';
+  },
+
+  avatarUrl() {
+    return this.user && this.user.photo_url ? this.user.photo_url : '';
+  },
+
+  loadLocal() {
+    this.hasStoredLocal = false;
+    try {
+      const raw = localStorage.getItem(this.storageKey());
+      if (raw) {
+        this.data = normalizeProfileData(JSON.parse(raw));
+        this.hasStoredLocal = true;
+        return true;
+      }
+    } catch (e) {}
+    this.data = defaultProfileData();
+    return false;
+  },
+
+  persist() {
+    this.data.updatedAt = Date.now();
+    this.hasStoredLocal = true;
+    try {
+      localStorage.setItem(this.storageKey(), JSON.stringify(this.data));
+    } catch (e) {}
+    this.queueCloudSave();
+  },
+
+  queueCloudSave() {
+    const cloud = this.tg && this.tg.CloudStorage;
+    if (!cloud) return;
+    clearTimeout(this.cloudTimer);
+    this.cloudTimer = setTimeout(() => {
+      try {
+        const payload = JSON.stringify(this.data);
+        // Telegram CloudStorage limits one value to 4096 characters.
+        if (payload.length <= 4000) cloud.setItem(CLOUD_KEY, payload, () => {});
+      } catch (e) {}
+    }, 600);
+  },
+
+  syncCloud() {
+    const cloud = this.tg && this.tg.CloudStorage;
+    if (!cloud || typeof cloud.getItem !== 'function') return;
+    let done = false;
+    const finish = (remoteRaw) => {
+      if (done) return;
+      done = true;
+      let remote = null;
+      if (remoteRaw) {
+        try {
+          remote = normalizeProfileData(JSON.parse(remoteRaw));
+        } catch (e) {
+          remote = null;
+        }
+      }
+      if (remote && (!this.hasStoredLocal || remote.updatedAt > this.data.updatedAt)) {
+        this.data = remote;
+        this.hasStoredLocal = true;
+        try {
+          localStorage.setItem(this.storageKey(), JSON.stringify(this.data));
+        } catch (e) {}
+      } else {
+        this.queueCloudSave();
+      }
+      refreshProfileUI();
+    };
+    try {
+      cloud.getItem(CLOUD_KEY, (err, value) => finish(err ? null : value));
+    } catch (e) {}
+  },
+
+  attachTelegram(tg) {
+    if (this.tg || !tg) return;
+    this.tg = tg;
+    this.isTelegram = true;
+    try {
+      tg.ready();
+      tg.expand();
+      tg.setHeaderColor('#040705');
+      tg.setBackgroundColor('#020403');
+      if (typeof tg.disableVerticalSwipes === 'function') tg.disableVerticalSwipes();
+      if (typeof tg.onEvent === 'function') {
+        tg.onEvent('viewportChanged', () => window.dispatchEvent(new Event('resize')));
+      }
+    } catch (e) {}
+    try {
+      if (tg.BackButton) {
+        tg.BackButton.onClick(() => {
+          if (profileOpen) closeProfile();
+        });
+      }
+    } catch (e) {}
+
+    const user = tg.initDataUnsafe && tg.initDataUnsafe.user ? tg.initDataUnsafe.user : null;
+    this.user = user;
+    this.sourceLabel = user ? 'TELEGRAM-ПРОФИЛЬ' : 'TELEGRAM MINI APP';
+    const nextId = user && user.id ? 'tg_' + user.id : 'guest';
+    if (nextId !== this.id) {
+      this.id = nextId;
+      this.loadLocal();
+    }
+    refreshProfileUI();
+    this.syncCloud();
+  },
+
+  // If the Telegram SDK script could not be loaded (e.g. blocked CDN), the launch
+  // data in the URL hash still lets us restore the player's Telegram identity.
+  attachTelegramFallback() {
+    if (this.isTelegram) return false;
+    try {
+      const hash = new URLSearchParams(location.hash.slice(1));
+      const raw = hash.get('tgWebAppData');
+      if (!raw) return false;
+      const params = new URLSearchParams(raw);
+      const userJson = params.get('user');
+      if (!userJson) return false;
+      const user = JSON.parse(userJson);
+      if (!user || !user.id) return false;
+      this.isTelegram = true;
+      this.user = user;
+      this.sourceLabel = 'TELEGRAM-ПРОФИЛЬ';
+      this.id = 'tg_' + user.id;
+      this.loadLocal();
+      refreshProfileUI();
+      return true;
+    } catch (e) {
+      return false;
+    }
+  },
+
+  initTelegram() {
+    const tryAttach = () => {
+      const tg = window.Telegram && window.Telegram.WebApp;
+      if (tg) {
+        this.attachTelegram(tg);
+        return true;
+      }
+      return false;
+    };
+    if (tryAttach()) return;
+    // The SDK is loaded asynchronously so the game still opens instantly offline.
+    let attempts = 0;
+    const timer = setInterval(() => {
+      attempts++;
+      if (tryAttach() || attempts > 100) clearInterval(timer);
+    }, 100);
+    window.addEventListener('load', tryAttach);
+    document.addEventListener('visibilitychange', tryAttach);
+  },
+
+  addXp(amount) {
+    const n = Math.max(0, Math.round(amount || 0));
+    if (!n) return 0;
+    const before = levelInfo(this.data.xp);
+    this.data.xp += n;
+    const after = levelInfo(this.data.xp);
+    if (after.level > before.level) {
+      pushToast({
+        tone: 'level',
+        icon: '▲',
+        kicker: 'НОВЫЙ УРОВЕНЬ ' + after.level,
+        title: after.title,
+        desc: 'Опыт растёт — лес запоминает тебя',
+      });
+    }
+    return n;
+  },
+
+  grantXp(amount) {
+    const n = this.addXp(amount);
+    if (run.active) run.xpEarned += n;
+    return n;
+  },
+
+  unlock(id) {
+    const def = ACHIEVEMENT_BY_ID[id];
+    if (!def || this.data.achievements[id]) return false;
+    this.data.achievements[id] = { at: Date.now() };
+    this.grantXp(def.xp);
+    if (run.active && !run.unlocked.includes(id)) run.unlocked.push(id);
+    pushToast({
+      tone: def.tier,
+      icon: def.icon,
+      kicker: 'ДОСТИЖЕНИЕ · +' + def.xp + ' XP',
+      title: def.title,
+      desc: def.desc,
+    });
+    refreshProfileUI();
+    return true;
+  },
+
+  checkAchievements() {
+    let unlockedAny = false;
+    for (const def of ACHIEVEMENTS) {
+      if (this.data.achievements[def.id]) continue;
+      const pair = def.progress(this.data.stats) || [0, 1];
+      if (pair[0] >= pair[1]) {
+        if (this.unlock(def.id)) unlockedAny = true;
+      }
+    }
+    return unlockedAny;
+  },
+
+  onSoulCollected() {
+    const stats = this.data.stats;
+    stats.totalSouls++;
+    stats.maxSouls = Math.max(stats.maxSouls, run.souls);
+    this.grantXp(10);
+    this.checkAchievements();
+    this.persist();
+  },
+
+  onMonsterRepelled() {
+    this.data.stats.totalRepels++;
+    this.grantXp(15);
+    this.checkAchievements();
+    this.persist();
+  },
+
+  onSurvivalTick(seconds) {
+    const stats = this.data.stats;
+    if (seconds > stats.maxSurvival) {
+      stats.maxSurvival = Math.floor(seconds);
+      if (stats.maxSurvival >= 300 && !this.data.achievements.long_night) {
+        this.checkAchievements();
+        this.persist();
+      }
+    }
+  },
+
+  finishRun(win, hp) {
+    if (!run.active) return;
+    const stats = this.data.stats;
+    const time = Math.max(0, gameTime);
+    const seconds = Math.floor(time);
+    stats.games++;
+    stats.totalTime += seconds;
+    stats.maxSurvival = Math.max(stats.maxSurvival, seconds);
+    if (win) {
+      stats.wins++;
+      if (run.damageTaken <= 0) stats.noHitWins++;
+      if (hp <= 15) stats.closeWins++;
+      const rounded = Math.round(time * 10) / 10;
+      if (stats.bestTime == null || rounded < stats.bestTime) stats.bestTime = rounded;
+    } else {
+      stats.deaths++;
+    }
+
+    let bonus = 25 + Math.min(40, Math.floor(time / 15) * 2);
+    if (win) {
+      bonus += 100;
+      if (run.damageTaken <= 0) bonus += 40;
+    }
+    this.grantXp(bonus);
+    this.checkAchievements();
+    this.persist();
+    run.active = false;
+  },
+
+  reset() {
+    this.data = defaultProfileData();
+    this.hasStoredLocal = true;
+    this.persist();
+    refreshProfileUI();
+  },
+};
+
+function beginRun() {
+  run.active = true;
+  run.xpEarned = 0;
+  run.souls = 0;
+  run.repels = 0;
+  run.damageTaken = 0;
+  run.unlocked = [];
+}
+
+function formatDurationLong(seconds) {
+  const s = Math.max(0, Math.floor(seconds));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  if (h > 0) return `${h} ч ${m} мин`;
+  if (m > 0) return `${m} мин ${String(sec).padStart(2, '0')} с`;
+  return `${sec} с`;
+}
+
+function formatUnlockDate(ts) {
+  try {
+    return new Date(ts).toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric' });
+  } catch (e) {
+    return '';
+  }
+}
+
+function pushToast({ tone = 'bronze', icon = '✦', kicker = '', title = '', desc = '' }) {
+  const root = ui.toasts;
+  if (!root) return;
+  const el = document.createElement('div');
+  el.className = `toast tier-${tone}`;
+
+  const ic = document.createElement('div');
+  ic.className = 'toast-icon';
+  ic.textContent = icon;
+
+  const body = document.createElement('div');
+  body.className = 'toast-body';
+  const kick = document.createElement('div');
+  kick.className = 'toast-kicker';
+  kick.textContent = kicker;
+  const titleEl = document.createElement('div');
+  titleEl.className = 'toast-title';
+  titleEl.textContent = title;
+  const descEl = document.createElement('div');
+  descEl.className = 'toast-desc';
+  descEl.textContent = desc;
+  body.append(kick, titleEl, descEl);
+  el.append(ic, body);
+
+  root.appendChild(el);
+  while (root.children.length > 4) root.removeChild(root.firstElementChild);
+  requestAnimationFrame(() => el.classList.add('show'));
+  setTimeout(() => {
+    el.classList.remove('show');
+    el.classList.add('hide');
+    setTimeout(() => el.remove(), 450);
+  }, 4200);
+}
+
+function setAvatar(el, url, name) {
+  if (!el) return;
+  const img = el.querySelector('img');
+  const span = el.querySelector('span');
+  const letter = (name || 'С').trim().charAt(0).toUpperCase() || 'С';
+  if (span) span.textContent = letter;
+  if (!img) return;
+
+  if (url) {
+    const showImg = () => {
+      img.style.display = 'block';
+      if (span) span.style.display = 'none';
+    };
+    const showLetter = () => {
+      img.style.display = 'none';
+      if (span) span.style.display = 'flex';
+    };
+    img.onload = showImg;
+    img.onerror = showLetter;
+    if (img.getAttribute('src') !== url) {
+      img.style.display = 'none';
+      if (span) span.style.display = 'flex';
+      img.src = url;
+    } else if (img.complete && img.naturalWidth > 0) {
+      showImg();
+    }
+  } else {
+    img.onload = null;
+    img.onerror = null;
+    img.removeAttribute('src');
+    img.style.display = 'none';
+    if (span) span.style.display = 'flex';
+  }
+}
+
+function refreshProfileUI() {
+  const data = profile.data;
+  const info = levelInfo(data.xp);
+  const name = profile.displayName();
+  const url = profile.avatarUrl();
+  const unlockedCount = ACHIEVEMENTS.filter((a) => data.achievements[a.id]).length;
+
+  // Menu chip
+  setAvatar(ui.menuAvatar, url, name);
+  if (ui.menuName) ui.menuName.textContent = name;
+  if (ui.menuTitle) ui.menuTitle.textContent = info.title;
+  if (ui.menuLevel) ui.menuLevel.textContent = String(info.level);
+  if (ui.menuAchCount) ui.menuAchCount.textContent = `${unlockedCount} / ${ACHIEVEMENTS.length}`;
+
+  // Profile card
+  setAvatar(ui.profileAvatar, url, name);
+  if (ui.profileSource) ui.profileSource.textContent = profile.sourceLabel;
+  if (ui.profileName) ui.profileName.textContent = name;
+  if (ui.profileUsername) ui.profileUsername.textContent = profile.usernameLine();
+  if (ui.profileTitle) ui.profileTitle.textContent = info.title;
+  if (ui.profileLevel) ui.profileLevel.textContent = String(info.level);
+  if (ui.profileXpText) ui.profileXpText.textContent = `${info.rem} / ${info.need} XP до уровня ${info.level + 1}`;
+  if (ui.profileXpFill) ui.profileXpFill.style.width = `${info.pct}%`;
+  if (ui.profileAchCount) ui.profileAchCount.textContent = `${unlockedCount} / ${ACHIEVEMENTS.length}`;
+
+  const stats = data.stats;
+  if (ui.profileStats) {
+    ui.profileStats.textContent = '';
+    const cells = [
+      ['Побед', String(stats.wins)],
+      ['Смертей', String(stats.deaths)],
+      ['Душ всего', String(stats.totalSouls)],
+      ['Кот прогнан', String(stats.totalRepels)],
+      ['Лучшее время', stats.bestTime != null ? formatTime(stats.bestTime) : '—'],
+      ['Рекорд забега', stats.maxSurvival > 0 ? formatTime(stats.maxSurvival) : '—'],
+      ['Время в лесу', stats.totalTime > 0 ? formatDurationLong(stats.totalTime) : '—'],
+      ['Забегов', String(stats.games)],
+    ];
+    for (const [label, value] of cells) {
+      const cell = document.createElement('div');
+      cell.className = 'profile-stat';
+      const l = document.createElement('span');
+      l.textContent = label;
+      const v = document.createElement('b');
+      v.textContent = value;
+      cell.append(l, v);
+      ui.profileStats.appendChild(cell);
+    }
+  }
+
+  if (ui.achList) {
+    ui.achList.textContent = '';
+    for (const def of ACHIEVEMENTS) {
+      const unlocked = data.achievements[def.id];
+      const row = document.createElement('div');
+      row.className = `ach tier-${def.tier} ${unlocked ? 'unlocked' : 'locked'}`;
+
+      const icon = document.createElement('div');
+      icon.className = 'ach-icon';
+      icon.textContent = def.icon;
+
+      const main = document.createElement('div');
+      main.className = 'ach-main';
+      const top = document.createElement('div');
+      top.className = 'ach-top';
+      const title = document.createElement('div');
+      title.className = 'ach-title';
+      title.textContent = def.title;
+      const meta = document.createElement('div');
+      meta.className = unlocked ? 'ach-date' : 'ach-xp';
+      meta.textContent = unlocked ? formatUnlockDate(unlocked.at) : `+${def.xp} XP`;
+      top.append(title, meta);
+      const desc = document.createElement('div');
+      desc.className = 'ach-desc';
+      desc.textContent = def.desc;
+      main.append(top, desc);
+
+      if (!unlocked) {
+        const pair = def.progress(stats) || [0, 1];
+        const cur = Math.max(0, Math.min(pair[1], Number(pair[0]) || 0));
+        const goal = Math.max(1, Number(pair[1]) || 1);
+        const prog = document.createElement('div');
+        prog.className = 'ach-progress';
+        const bar = document.createElement('div');
+        bar.className = 'bar';
+        const fill = document.createElement('div');
+        fill.style.width = `${Math.min(100, (cur / goal) * 100)}%`;
+        bar.appendChild(fill);
+        const num = document.createElement('span');
+        num.className = 'ach-progress-num';
+        num.textContent = `${cur} / ${goal}`;
+        prog.append(bar, num);
+        main.appendChild(prog);
+      }
+
+      row.append(icon, main);
+      ui.achList.appendChild(row);
+    }
+  }
+}
+
+function renderRunRewards(el) {
+  if (!el) return;
+  el.textContent = '';
+  const info = levelInfo(profile.data.xp);
+
+  const head = document.createElement('div');
+  head.className = 'reward-head';
+  const xp = document.createElement('span');
+  xp.className = 'reward-xp';
+  xp.textContent = `+${run.xpEarned} XP`;
+  const lvl = document.createElement('span');
+  lvl.className = 'reward-level';
+  lvl.textContent = `Уровень ${info.level} · ${info.title}`;
+  head.append(xp, lvl);
+  el.appendChild(head);
+
+  const bar = document.createElement('div');
+  bar.className = 'bar xp';
+  const fill = document.createElement('div');
+  fill.style.width = `${info.pct}%`;
+  bar.appendChild(fill);
+  el.appendChild(bar);
+
+  if (run.unlocked.length) {
+    const list = document.createElement('div');
+    list.className = 'reward-achs';
+    for (const id of run.unlocked) {
+      const def = ACHIEVEMENT_BY_ID[id];
+      if (!def) continue;
+      const chip = document.createElement('span');
+      chip.className = `reward-ach tier-${def.tier}`;
+      chip.textContent = `${def.icon} ${def.title}`;
+      list.appendChild(chip);
+    }
+    el.appendChild(list);
+  } else {
+    const none = document.createElement('div');
+    none.className = 'reward-none';
+    none.textContent = 'Новых достижений в этом забеге нет';
+    el.appendChild(none);
+  }
+}
+
+function openProfile() {
+  refreshProfileUI();
+  profileOpen = true;
+  profileResetArmed = false;
+  clearTimeout(profileResetTimer);
+  if (ui.resetProgress) {
+    ui.resetProgress.classList.remove('armed');
+    ui.resetProgress.textContent = 'Сбросить прогресс';
+  }
+  if (ui.profile) {
+    ui.profile.classList.remove('hidden');
+    const card = ui.profile.querySelector('.profile-card');
+    if (card) card.scrollTop = 0;
+  }
+  // Newly unlocked achievements are already visible inside the profile/rewards,
+  // and toast cards must not cover the profile header on narrow screens.
+  if (ui.toasts) ui.toasts.textContent = '';
+  resetKeys();
+  try {
+    if (profile.tg && profile.tg.BackButton) profile.tg.BackButton.show();
+  } catch (e) {}
+}
+
+function closeProfile() {
+  profileOpen = false;
+  if (ui.profile) ui.profile.classList.add('hidden');
+  try {
+    if (profile.tg && profile.tg.BackButton) profile.tg.BackButton.hide();
+  } catch (e) {}
+}
+
+function bindProfileUI() {
+  const openers = [
+    $('menu-profile-btn'),
+    $('menu-profile-open'),
+    $('over-profile-btn'),
+    $('win-profile-btn'),
+    $('pause-profile-btn'),
+  ];
+  for (const el of openers) {
+    if (el) el.addEventListener('click', openProfile);
+  }
+  if (ui.profileClose) ui.profileClose.addEventListener('click', closeProfile);
+  if (ui.profile) {
+    ui.profile.addEventListener('pointerdown', (e) => {
+      if (e.target === ui.profile) closeProfile();
+    });
+  }
+  if (ui.resetProgress) {
+    ui.resetProgress.addEventListener('click', () => {
+      if (!profileResetArmed) {
+        profileResetArmed = true;
+        ui.resetProgress.classList.add('armed');
+        ui.resetProgress.textContent = 'Точно сбросить? Нажми ещё раз';
+        clearTimeout(profileResetTimer);
+        profileResetTimer = setTimeout(() => {
+          profileResetArmed = false;
+          ui.resetProgress.classList.remove('armed');
+          ui.resetProgress.textContent = 'Сбросить прогресс';
+        }, 3500);
+        return;
+      }
+      clearTimeout(profileResetTimer);
+      profileResetArmed = false;
+      ui.resetProgress.classList.remove('armed');
+      ui.resetProgress.textContent = 'Сбросить прогресс';
+      profile.reset();
+    });
+  }
+}
+
+/* ---------------------------------------------------------------- Touch */
+const touchMove = { active: false, x: 0, y: 0 };
+
+function enableTouchMode() {
+  if (document.body.classList.contains('touch-mode')) return;
+  document.body.classList.add('touch-mode');
+}
+
+function detectTouchMode() {
+  const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+  const mobileUA = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+  if (coarse || (mobileUA && navigator.maxTouchPoints > 0)) enableTouchMode();
+  window.addEventListener('touchstart', enableTouchMode, { once: true, passive: true });
+}
+
+function bindTouchControls() {
+  const joy = ui.joystick;
+  const knob = ui.joystickKnob;
+  const beamBtn = ui.touchBeam;
+  if (!joy || !knob || !beamBtn) return;
+
+  let joyId = null;
+  let centerX = 0;
+  let centerY = 0;
+  const maxR = 36;
+
+  const updateJoy = (e) => {
+    const dx = e.clientX - centerX;
+    const dy = e.clientY - centerY;
+    const len = Math.hypot(dx, dy);
+    const k = len > maxR ? maxR / len : 1;
+    const kx = dx * k;
+    const ky = dy * k;
+    knob.style.transform = `translate(${kx}px, ${ky}px)`;
+    touchMove.x = kx / maxR;
+    touchMove.y = ky / maxR;
+  };
+
+  const endJoy = (e) => {
+    if (e.pointerId !== joyId) return;
+    joyId = null;
+    touchMove.active = false;
+    touchMove.x = 0;
+    touchMove.y = 0;
+    knob.style.transform = 'translate(0px, 0px)';
+    joy.classList.remove('active');
+  };
+
+  joy.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    enableTouchMode();
+    const rect = joy.getBoundingClientRect();
+    centerX = rect.left + rect.width / 2;
+    centerY = rect.top + rect.height / 2;
+    joyId = e.pointerId;
+    touchMove.active = true;
+    try {
+      joy.setPointerCapture(e.pointerId);
+    } catch (err) {}
+    joy.classList.add('active');
+    updateJoy(e);
+  });
+  joy.addEventListener('pointermove', (e) => {
+    if (e.pointerId !== joyId) return;
+    e.preventDefault();
+    updateJoy(e);
+  });
+  joy.addEventListener('pointerup', endJoy);
+  joy.addEventListener('pointercancel', endJoy);
+  joy.addEventListener('lostpointercapture', endJoy);
+
+  let beamId = null;
+  const endBeam = (e) => {
+    if (e.pointerId !== beamId) return;
+    beamId = null;
+    keys.beam = false;
+    beamBtn.classList.remove('active');
+  };
+  beamBtn.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    enableTouchMode();
+    beamId = e.pointerId;
+    keys.beam = true;
+    beamBtn.classList.add('active');
+    try {
+      beamBtn.setPointerCapture(e.pointerId);
+    } catch (err) {}
+  });
+  beamBtn.addEventListener('pointerup', endBeam);
+  beamBtn.addEventListener('pointercancel', endBeam);
+  beamBtn.addEventListener('lostpointercapture', endBeam);
+  beamBtn.addEventListener('contextmenu', (e) => e.preventDefault());
+}
 
 /* ---------------------------------------------------------------- renderer */
 const renderer = new THREE.WebGLRenderer({
@@ -1514,6 +2398,12 @@ let menuTime = 0;
 const devPreview = new URLSearchParams(location.search).has('play');
 function resetKeys() {
   keys.up = keys.down = keys.left = keys.right = keys.beam = false;
+  touchMove.active = false;
+  touchMove.x = 0;
+  touchMove.y = 0;
+  if (ui.joystickKnob) ui.joystickKnob.style.transform = 'translate(0px, 0px)';
+  if (ui.joystick) ui.joystick.classList.remove('active');
+  if (ui.touchBeam) ui.touchBeam.classList.remove('active');
 }
 
 window.addEventListener('keydown', (e) => {
@@ -1521,6 +2411,14 @@ window.addEventListener('keydown', (e) => {
 
   if (code === 'ArrowUp' || code === 'ArrowDown' || code === 'ArrowLeft' || code === 'ArrowRight' || code === 'Space' || code === 'Numpad0') {
     e.preventDefault();
+  }
+
+  if (profileOpen) {
+    if (code === 'Escape') {
+      e.preventDefault();
+      closeProfile();
+    }
+    return;
   }
 
   if ((code === 'Escape' || code === 'KeyP') && (state === 'playing' || state === 'paused')) {
@@ -1688,6 +2586,8 @@ function movePlayer(dt) {
   if (keys.down) iz += 1;
   if (keys.left) ix -= 1;
   if (keys.right) ix += 1;
+  ix += touchMove.x;
+  iz += touchMove.y;
 
   const len = Math.hypot(ix, iz);
   if (len > 0) {
@@ -1851,6 +2751,8 @@ function updateBeam(dt) {
           audio.screech();
           spawnBurst(new THREE.Vector3(monster.pos.x, 2.4, monster.pos.z), 0xfff0b0, 9, 0.9);
           trauma = Math.max(trauma, 0.28);
+          run.repels++;
+          profile.onMonsterRepelled();
         }
       }
 
@@ -2054,7 +2956,9 @@ function animateMonster(dt, speed) {
 function damagePlayer(amount, nx, nz) {
   if (!player.alive) return;
 
+  const actualDamage = Math.min(player.hp, amount);
   player.hp = Math.max(0, player.hp - amount);
+  run.damageTaken += actualDamage;
   damageFlash = 1;
   trauma = Math.min(1, trauma + 0.6);
 
@@ -2078,12 +2982,14 @@ function damagePlayer(amount, nx, nz) {
     audio.lose();
     monster.state = 'hunt';
     monster.attackAnim = 1;
+    profile.finishRun(false, 0);
   }
 }
 
 function showDeath() {
   ui.overSouls.textContent = `${collected} / ${SOUL_TOTAL}`;
   ui.overTime.textContent = formatTime(gameTime);
+  renderRunRewards(ui.overRewards);
   ui.gameover.classList.remove('hidden');
   ui.hud.classList.add('hidden');
 }
@@ -2095,8 +3001,10 @@ function winGame() {
   player.beaming = false;
   audio.setBeam(false, false);
   audio.win();
+  profile.finishRun(true, player.hp);
   ui.winSouls.textContent = `${collected} / ${SOUL_TOTAL}`;
   ui.winTime.textContent = formatTime(gameTime);
+  renderRunRewards(ui.winRewards);
   ui.win.classList.remove('hidden');
   ui.hud.classList.add('hidden');
   spawnBurst(new THREE.Vector3(player.pos.x, 2, player.pos.z), 0xa5ffc0, 14, 1.4);
@@ -2133,11 +3041,13 @@ function updateSouls(dt) {
       s.collected = true;
       soulGroup.remove(s.group);
       collected++;
+      run.souls = collected;
       player.hp = Math.min(100, player.hp + 9);
       player.energy = Math.min(100, player.energy + 30);
       audio.pickup();
       spawnBurst(new THREE.Vector3(s.pos.x, 1.2, s.pos.z), 0x9dffbe, 8, 0.9);
       trauma = Math.max(trauma, 0.12);
+      profile.onSoulCollected();
 
       if (collected >= SOUL_TOTAL) {
         gate.unlocked = true;
@@ -2320,6 +3230,7 @@ function resetGame() {
   gate.unlocked = false;
   gate.group.visible = false;
   lastSoulLight = null;
+  beginRun();
 
   spawnSouls();
 
@@ -2427,6 +3338,7 @@ function updatePlaying(dt) {
   gameTime += dt;
   edgeTimer = Math.max(0, edgeTimer - dt);
   damageFlash = Math.max(0, damageFlash - dt * 2.2);
+  profile.onSurvivalTick(gameTime);
 
   movePlayer(dt);
   updateBeam(dt);
@@ -2536,13 +3448,24 @@ function animate() {
 }
 
 // initial state
+bindProfileUI();
+bindTouchControls();
+detectTouchMode();
+profile.loadLocal();
+profile.attachTelegramFallback();
+refreshProfileUI();
+profile.initTelegram();
 updateHUD();
 ui.hud.classList.add('hidden');
 animate();
 
-/* dev preview: ?play=1&near=1&beam=1 */
+/* dev preview: ?play=1&near=1&beam=1 | ?touch=1 | ?profile=1 */
 {
   const qp = new URLSearchParams(location.search);
+  if (qp.has('touch')) enableTouchMode();
+  if (qp.has('profile')) {
+    setTimeout(() => openProfile(), qp.has('play') ? 600 : 80);
+  }
   if (qp.has('play')) {
     setTimeout(() => {
       startGame();
@@ -2573,4 +3496,9 @@ animate();
 }
 
 /* expose some internals for debugging (safe, non-breaking) */
-window.__forestGame = { scene, camera, player, monster, souls, gate, keys, startGame };
+window.__forestGame = {
+  scene, camera, player, monster, souls, gate, keys, startGame,
+  profile, run, ACHIEVEMENTS, levelInfo, openProfile, closeProfile,
+  getState: () => state,
+  getGameTime: () => gameTime,
+};
